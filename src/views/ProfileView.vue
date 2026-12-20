@@ -229,13 +229,11 @@ async function handleLikeToggle(postId: string) {
  */
 async function handlePostDelete(postId: string) {
   try {
-    await postsApi.delete(postId)
+    await postsStore.deletePost(postId)
     // 从用户帖子列表移除
     userPosts.value = userPosts.value.filter(p => p.id !== postId)
     // 从所有帖子列表移除
     allPosts.value = allPosts.value.filter(p => p.id !== postId)
-    // 同步更新 store
-    postsStore.deletePost(postId).catch(() => {})
 
     // 更新帖子数
     if (user.value) {

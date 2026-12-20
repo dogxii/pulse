@@ -4,6 +4,7 @@
 // 优化：针对短内容/动态流的排版，以及自定义滚动条样式
 
 import { computed } from 'vue'
+import DOMPurify from 'dompurify'
 
 // ========== Props ==========
 const props = defineProps<{
@@ -277,7 +278,11 @@ const renderedContent = computed(() => {
     )
   })
 
-  return html
+  return DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: ['p','br','a','strong','em','del','blockquote','pre','code','table','thead','tbody','tr','th','td','div','span','ul','ol','li','hr','h1','h2','h3','h4','h5','h6','img','input'],
+    ALLOWED_ATTR: ['class','href','src','alt','target','rel','loading','checked','type','disabled','align'],
+    ALLOW_DATA_ATTR: false,
+  })
 })
 
 /**

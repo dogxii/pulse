@@ -373,7 +373,8 @@ self.addEventListener("fetch", (event) => {
 	}
 
 	// 跳过 version.json（始终获取最新）
-	if (url.pathname === "/version.json") {
+	// Never use a cached account response or OAuth redirect for a new session.
+	if (url.pathname === "/version.json" || url.pathname.startsWith("/api/auth/") || url.pathname === "/login/callback") {
 		return;
 	}
 

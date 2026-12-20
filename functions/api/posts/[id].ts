@@ -1,3 +1,4 @@
+import { isSnapshot, postBody } from "../../_shared/post-body";
 // 单个帖子 API 处理器
 // GET /api/posts/:id - 获取单个帖子
 // PATCH /api/posts/:id - 更新帖子（仅作者）
@@ -77,30 +78,17 @@ export const onRequestPatch = async ({ request, env, params }: CFContext) => {
 			return errors.forbidden("只能编辑自己的帖子");
 		}
 
-		// 解析请求体
-		const body = await request.json();
-		const { content } = body as { content?: string };
-
-		// 验证内容（如果提供）
-		if (content !== undefined) {
-			if (typeof content !== "string") {
-				return errors.badRequest("内容必须是字符串");
-			}
-
-			const trimmedContent = content.trim();
-			if (trimmedContent.length === 0) {
-				return errors.badRequest("内容不能为空");
-			}
-
-			if (trimmedContent.length > 5000) {
-				return errors.badRequest("内容超过最大长度限制（5000 字符）");
-			}
+		const raw = await request.json() as { original?: unknown };
+		const updates = postBody(raw, post);
+		if (typeof updates === "string") return errors.badRequest(updates);
+		if (raw.original !== undefined && !isSnapshot(raw.original)) {
+			return errors.badRequest("原始内容无效");
 		}
-
-		// 更新帖子
-		const updatedPost = await updatePost(env, id, {
-			content: content?.trim(),
-		});
+		// Older clients can omit the snapshot. Still detect a change during this request.
+		const updatedPost = await updatePost(env, id, updates, raw.original ?? post);
+		if (updatedPost === "changed") {
+			return errors.conflict("这条动态已在其他页面修改或删除，未覆盖你的草稿。");
+		}
 
 		if (!updatedPost) {
 			return errors.internalError("更新帖子失败");

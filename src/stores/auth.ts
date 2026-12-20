@@ -5,6 +5,8 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import {
 	auth,
+	APIError,
+	sessionCheck,
 	getTokenRemainingTime,
 	isAuthenticated,
 	refreshTokenExpiry,
@@ -43,8 +45,7 @@ function getCachedUser(): User | null {
 		localStorage.removeItem(USER_CACHE_KEY);
 		return null;
 	} catch {
-		// 解析失败，清除无效缓存
-		localStorage.removeItem(USER_CACHE_KEY);
+		clearCachedUser();
 		return null;
 	}
 }
@@ -58,9 +59,9 @@ function setCachedUser(user: User | null): void {
 			user,
 			expiresAt: Date.now() + USER_CACHE_DURATION,
 		};
-		localStorage.setItem(USER_CACHE_KEY, JSON.stringify(cacheData));
+		try { localStorage.setItem(USER_CACHE_KEY, JSON.stringify(cacheData)); } catch { clearCachedUser(); }
 	} else {
-		localStorage.removeItem(USER_CACHE_KEY);
+		clearCachedUser();
 	}
 }
 
@@ -86,7 +87,7 @@ function refreshUserCache(): void {
  * 清除用户缓存
  */
 function clearCachedUser(): void {
-	localStorage.removeItem(USER_CACHE_KEY);
+	try { localStorage.removeItem(USER_CACHE_KEY); } catch { /* storage is unavailable */ }
 }
 
 export const useAuthStore = defineStore("auth", () => {
@@ -124,6 +125,7 @@ export const useAuthStore = defineStore("auth", () => {
 	 */
 	async function initialize(): Promise<void> {
 		if (isInitialized.value) return;
+		const ownsSession = sessionCheck();
 
 		isLoading.value = true;
 		error.value = null;
@@ -136,6 +138,7 @@ export const useAuthStore = defineStore("auth", () => {
 
 				// 从服务器获取最新用户信息
 				const user = await auth.me();
+				if (!ownsSession()) { currentUser.value = null; return; }
 				currentUser.value = user;
 				// 更新缓存
 				setCachedUser(user);
@@ -145,11 +148,14 @@ export const useAuthStore = defineStore("auth", () => {
 				clearCachedUser();
 			}
 		} catch (e) {
-			// 令牌可能无效或已过期
-			globalThis.console.error("认证初始化失败:", e);
-			removeToken();
-			clearCachedUser();
 			currentUser.value = null;
+			if (!ownsSession()) return;
+			if (e instanceof APIError && [401, 403, 404].includes(e.status)) {
+				removeToken();
+				clearCachedUser();
+			} else {
+				error.value = "暂时无法确认账号，请刷新重试。";
+			}
 		} finally {
 			isLoading.value = false;
 			isInitialized.value = true;

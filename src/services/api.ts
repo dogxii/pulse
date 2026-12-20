@@ -60,10 +60,9 @@ const TOKEN_EXPIRY_DURATION = 15 * 24 * 60 * 60 * 1000;
 function getToken(): string | null {
 	if (typeof window === "undefined") return null;
 
-	const tokenDataStr = localStorage.getItem(TOKEN_KEY);
-	if (!tokenDataStr) return null;
-
 	try {
+		const tokenDataStr = localStorage.getItem(TOKEN_KEY);
+		if (!tokenDataStr) return null;
 		const tokenData: TokenData = JSON.parse(tokenDataStr);
 		// 检查是否过期
 		if (tokenData.expiresAt > Date.now()) {
@@ -73,8 +72,7 @@ function getToken(): string | null {
 		localStorage.removeItem(TOKEN_KEY);
 		return null;
 	} catch {
-		// 解析失败，清除无效数据
-		localStorage.removeItem(TOKEN_KEY);
+		// Invalid or unavailable storage cannot establish an identity.
 		return null;
 	}
 }
@@ -91,6 +89,7 @@ export function setToken(token: string): void {
 	};
 
 	localStorage.setItem(TOKEN_KEY, JSON.stringify(tokenData));
+	tabToken = token;
 }
 
 /**
@@ -100,11 +99,11 @@ export function setToken(token: string): void {
 export function refreshTokenExpiry(): void {
 	if (typeof window === "undefined") return;
 
-	const tokenDataStr = localStorage.getItem(TOKEN_KEY);
-	if (!tokenDataStr) return;
-
 	try {
+		const tokenDataStr = localStorage.getItem(TOKEN_KEY);
+		if (!tokenDataStr) return;
 		const tokenData: TokenData = JSON.parse(tokenDataStr);
+		if (tokenData.token !== tabToken) return;
 		// 只有当 token 未过期时才刷新
 		if (tokenData.expiresAt > Date.now()) {
 			tokenData.expiresAt = Date.now() + TOKEN_EXPIRY_DURATION;
@@ -120,7 +119,9 @@ export function refreshTokenExpiry(): void {
  */
 export function removeToken(): void {
 	if (typeof window === "undefined") return;
-	localStorage.removeItem(TOKEN_KEY);
+	if (getToken() !== tabToken) return;
+	tabToken = null;
+	try { localStorage.removeItem(TOKEN_KEY); } catch { /* storage unavailable */ }
 }
 
 /**
@@ -137,10 +138,9 @@ export function isAuthenticated(): boolean {
 export function getTokenRemainingTime(): number {
 	if (typeof window === "undefined") return 0;
 
-	const tokenDataStr = localStorage.getItem(TOKEN_KEY);
-	if (!tokenDataStr) return 0;
-
 	try {
+		const tokenDataStr = localStorage.getItem(TOKEN_KEY);
+		if (!tokenDataStr) return 0;
 		const tokenData: TokenData = JSON.parse(tokenDataStr);
 		const remaining = tokenData.expiresAt - Date.now();
 		return remaining > 0 ? remaining : 0;
@@ -182,7 +182,7 @@ async function fetchAPI<T>(
 	options: RequestInit = {},
 ): Promise<T> {
 	const url = `${API_BASE}${endpoint}`;
-	const token = getToken();
+	const token = requestToken();
 
 	const headers: Record<string, string> = {
 		...((options.headers as Record<string, string>) || {}),
@@ -243,6 +243,21 @@ export class APIError extends Error {
 		this.name = "APIError";
 		this.status = status;
 	}
+}
+
+// A sign-in in another tab must not silently change who performs a write.
+let tabToken = getToken();
+function requestToken() {
+	const token = getToken();
+	if (token && token !== tabToken) throw new APIError("账号已变更，请刷新页面后重试。", 401);
+	return token;
+}
+
+// Requests use the current browser session. Bind an editor to the session
+// that opened it, including the gap between an R2 upload and publication.
+export function sessionCheck() {
+	const original = getToken();
+	return () => !!original && original === tabToken && getToken() === original;
 }
 
 // ============ 认证 API ============
@@ -330,7 +345,7 @@ export const posts = {
 	 */
 	async update(
 		id: string,
-		data: { content: string; images?: string[] },
+		data: { content: string; images?: string[]; original?: Pick<Post, "content" | "images"> },
 	): Promise<Post> {
 		const response = await fetchAPI<APIResponse<Post>>(`/posts/${id}`, {
 			method: "PATCH",
@@ -422,7 +437,7 @@ export const uploads = {
 		const formData = new FormData();
 		formData.append("file", file);
 
-		const token = getToken();
+		const token = requestToken();
 		const headers: Record<string, string> = {};
 		if (token) {
 			headers["Authorization"] = `Bearer ${token}`;

@@ -4,12 +4,16 @@ import { useRouter } from 'vue-router'
 import { ArrowLeft, Image, X, Loader2 } from 'lucide-vue-next'
 import { useAuthStore } from '../stores/auth'
 import { usePostsStore } from '../stores/posts'
-import { posts as postsApi, uploads } from '../services/api'
+import { posts as postsApi, sessionCheck, uploads } from '../services/api'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 
 const router = useRouter()
 const authStore = useAuthStore()
 const postsStore = usePostsStore()
+const sameSession = sessionCheck()
+function checkAuthor() {
+  if (!sameSession()) throw new Error('登录状态已变更，请在原账号下继续。')
+}
 
 // Form state
 const content = ref('')
@@ -31,6 +35,7 @@ function checkMobile() {
 }
 
 onMounted(() => {
+  if (!authStore.isInitialized) void authStore.initialize()
   checkMobile()
   globalThis.window.addEventListener('resize', checkMobile, { passive: true })
 })
@@ -45,9 +50,9 @@ const isOverLimit = computed(() => characterCount.value > MAX_CONTENT_LENGTH)
 const canSubmit = computed(() => {
   const hasContent = content.value.trim().length > 0
   const hasImages = images.value.length > 0
-  return (hasContent || hasImages) && !isOverLimit.value && !isSubmitting.value
+  return (hasContent || hasImages) && !isOverLimit.value && !isSubmitting.value && !isUploading.value
 })
-const canUploadMore = computed(() => images.value.length < MAX_IMAGES)
+const canUploadMore = computed(() => images.value.length < MAX_IMAGES && !isSubmitting.value)
 
 // Allowed image types
 const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif']
@@ -76,7 +81,9 @@ async function uploadFile(file: globalThis.File) {
   error.value = null
 
   try {
+    checkAuthor()
     const result = await uploads.uploadImage(file)
+    checkAuthor()
     images.value.push(result.url)
   } catch (e) {
     error.value = e instanceof Error ? e.message : '上传图片失败'
@@ -158,6 +165,7 @@ async function handleSubmit() {
   error.value = null
 
   try {
+    checkAuthor()
     const newPost = await postsApi.create({
       content: content.value.trim(),
       images: images.value.length > 0 ? images.value : undefined,
@@ -281,7 +289,8 @@ function goBack() {
                 class="rounded-xl w-full h-40 object-cover bg-gray-50 dark:bg-gray-800"
               />
               <button
-                class="absolute top-2 right-2 p-1.5 bg-black/50 text-white rounded-full opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                :aria-label="'移除图片 ' + (index + 1)"
+                class="absolute top-2 right-2 inline-flex items-center justify-center p-1.5 bg-black/50 text-white rounded-full hover:bg-black/70 transition-colors cursor-pointer"
                 @click="removeImage(index)"
               >
                 <X :size="14" />

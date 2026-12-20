@@ -1,3 +1,4 @@
+import { postBody } from "../../_shared/post-body";
 // 帖子 API 处理器
 // GET /api/posts - 获取帖子列表（分页）
 // POST /api/posts - 创建新帖子（需要认证）
@@ -62,46 +63,15 @@ export const onRequestPost = async ({ request, env }: CFContext) => {
 	}
 
 	try {
-		// 解析请求体
-		const body = await request.json();
-		const { content, images } = body as {
-			content?: string;
-			images?: string[];
-		};
-
-		// 验证内容
-		if (!content || typeof content !== "string") {
-			return errors.badRequest("内容不能为空");
-		}
-
-		const trimmedContent = content.trim();
-		if (trimmedContent.length === 0) {
-			return errors.badRequest("内容不能为空");
-		}
-
-		if (trimmedContent.length > 5000) {
-			return errors.badRequest("内容超过最大长度限制（5000 字符）");
-		}
-
-		// 验证图片（可选）
-		const validImages: string[] = [];
-		if (images && Array.isArray(images)) {
-			for (const img of images) {
-				if (typeof img === "string" && img.startsWith("/api/uploads/")) {
-					validImages.push(img);
-				}
-			}
-			if (validImages.length > 4) {
-				return errors.badRequest("每篇帖子最多 4 张图片");
-			}
-		}
+		const body = postBody(await request.json());
+		if (typeof body === "string") return errors.badRequest(body);
 
 		// 创建帖子
 		const post: Post = {
 			id: crypto.randomUUID(),
 			user_id: user.id,
-			content: trimmedContent,
-			images: validImages.length > 0 ? validImages : undefined,
+			content: body.content,
+			images: body.images?.length ? body.images : undefined,
 			created_at: new Date().toISOString(),
 			likes: [],
 			comments_count: 0,

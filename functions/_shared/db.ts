@@ -310,41 +310,24 @@ export async function createPost(env: Env, post: Post): Promise<boolean> {
 export async function updatePost(
 	env: Env,
 	id: string,
-	updates: Partial<Post>,
-): Promise<Post | null> {
-	try {
-		const fields: string[] = [];
-		const values: (string | number | null)[] = [];
-
-		if (updates.content !== undefined) {
-			fields.push("content = ?");
-			values.push(updates.content);
-		}
-		if (updates.images !== undefined) {
-			fields.push("images = ?");
-			values.push(updates.images ? JSON.stringify(updates.images) : null);
-		}
-		if (updates.comments_count !== undefined) {
-			fields.push("comments_count = ?");
-			values.push(updates.comments_count);
-		}
-
-		if (fields.length === 0) {
-			return await getPost(env, id);
-		}
-
-		fields.push("updated_at = datetime('now')");
-		values.push(id);
-
-		await env.DB.prepare(`UPDATE posts SET ${fields.join(", ")} WHERE id = ?`)
-			.bind(...values)
-			.run();
-
-		return await getPost(env, id);
-	} catch (error) {
-		console.error("更新帖子时出错:", error);
-		return null;
-	}
+	updates: Pick<Post, "content" | "images">,
+	original: Pick<Post, "content" | "images">,
+): Promise<Post | "changed" | null> {
+	// Use the actual editing snapshot. Likes and comments do not conflict with edits.
+	const result = await env.DB.prepare(
+		`UPDATE posts SET content = ?, images = ?, updated_at = datetime('now')
+		 WHERE id = ? AND content = ? AND json(COALESCE(images, '[]')) = ?`,
+	)
+		.bind(
+			updates.content,
+			updates.images?.length ? JSON.stringify(updates.images) : null,
+			id,
+			original.content,
+			JSON.stringify(original.images ?? []),
+		)
+		.run();
+	if (result.meta.changes === 0) return "changed";
+	return getPost(env, id);
 }
 
 /**
@@ -360,7 +343,8 @@ export async function deletePost(env: Env, id: string): Promise<boolean> {
 		if (!post) return false;
 
 		// 删除帖子（级联删除会自动删除相关的点赞和评论）
-		await env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(id).run();
+		const deletion = await env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(id).run();
+		if (!deletion.meta.changes) return false;
 
 		// 更新用户的帖子数量
 		await env.DB.prepare(

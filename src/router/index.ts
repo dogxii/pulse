@@ -1,8 +1,12 @@
 import { createRouter, createWebHistory } from "vue-router";
+import { isAuthenticated } from "../services/api";
 import HomeView from "../views/HomeView.vue";
 
 const router = createRouter({
 	history: createWebHistory(import.meta.env.BASE_URL),
+	scrollBehavior(_to, _from, savedPosition) {
+		return savedPosition || { top: 0 };
+	},
 	routes: [
 		{
 			path: "/",
@@ -64,8 +68,7 @@ router.beforeEach((to, _from, next) => {
 
 	if (requiresAuth) {
 		// Check if token exists in localStorage
-		const token = localStorage.getItem("pulse_auth_token");
-		if (!token) {
+		if (!isAuthenticated()) {
 			next({ name: "login", query: { redirect: to.fullPath } });
 			return;
 		}

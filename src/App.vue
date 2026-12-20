@@ -74,7 +74,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <RouterView />
+  <RouterView v-slot="{ Component }">
+    <KeepAlive include="HomeView">
+      <component :is="Component" />
+    </KeepAlive>
+  </RouterView>
 
   <!-- 全局图片灯箱 -->
   <ImageLightbox

@@ -67,6 +67,7 @@ export const onRequestPost = async ({ request, env }: CFContext) => {
 		}
 
 		// 验证文件大小
+		if (!fileObj.size) return errors.badRequest("图片文件为空");
 		if (fileObj.size > MAX_FILE_SIZE) {
 			return errors.badRequest(
 				`文件过大。最大允许：${MAX_FILE_SIZE / 1024 / 1024}MB`,
@@ -74,7 +75,7 @@ export const onRequestPost = async ({ request, env }: CFContext) => {
 		}
 
 		// 生成唯一文件名
-		const ext = fileObj.name.split(".").pop() || "jpg";
+		const ext = fileObj.type === "image/jpeg" ? "jpg" : fileObj.type.slice(6);
 		const filename = `${crypto.randomUUID()}.${ext}`;
 
 		// 读取文件为 ArrayBuffer

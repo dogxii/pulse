@@ -31,6 +31,11 @@ export const usePostsStore = defineStore("posts", () => {
 	const error = ref<string | null>(null);
 	// 最后更新时间
 	const lastUpdated = ref<number>(0);
+	const failedAppend = ref(false);
+	const pendingLikes = new Set<string>();
+	// A refresh may resolve after a publish, edit, reaction or confirmed deletion.
+	// Protect just those entries, for the lifetime of that list request.
+	let activeRead: Set<string> | undefined;
 
 	// ========== Getters ==========
 
@@ -93,34 +98,42 @@ export const usePostsStore = defineStore("posts", () => {
 		page: number = 1,
 		append: boolean = false,
 	): Promise<void> {
-		if (page === 1) {
-			isLoading.value = true;
-		} else {
-			isLoadingMore.value = true;
-		}
+		const changed = new Set(pendingLikes);
+		activeRead = changed;
+		isLoading.value = !append;
+		isLoadingMore.value = append;
 		error.value = null;
 
 		try {
 			const response = await postsApi.list({ page, limit: 20 });
 
+			if (changed !== activeRead) return;
+			const fresh = response.items.filter(post => !changed.has(post.id));
 			if (append) {
-				posts.value = [...posts.value, ...response.items];
+				const present = new Set(posts.value.map(post => post.id));
+				posts.value.push(...fresh.filter(post => !present.has(post.id)));
 			} else {
-				posts.value = response.items;
+				const local = posts.value.filter(post => changed.has(post.id));
+				posts.value = local.length
+					? [...local, ...fresh].sort((a, b) => b.created_at.localeCompare(a.created_at))
+					: fresh;
 			}
-
-			// 缓存所有帖子
-			setCachedPosts(response.items);
+			setCachedPosts(posts.value);
 
 			currentPage.value = response.page;
 			hasMore.value = response.has_more;
 			lastUpdated.value = Date.now();
 		} catch (e) {
+			if (changed !== activeRead) return;
+			failedAppend.value = append;
 			console.error("获取帖子列表失败:", e);
 			error.value = e instanceof Error ? e.message : "加载帖子失败";
 		} finally {
-			isLoading.value = false;
-			isLoadingMore.value = false;
+			if (changed === activeRead) {
+				activeRead = undefined;
+				isLoading.value = false;
+				isLoadingMore.value = false;
+			}
 		}
 	}
 
@@ -128,7 +141,7 @@ export const usePostsStore = defineStore("posts", () => {
 	 * 加载更多帖子
 	 */
 	async function loadMore(): Promise<void> {
-		if (isLoadingMore.value || !hasMore.value) return;
+		if (isLoading.value || isLoadingMore.value || !hasMore.value) return;
 		await fetchPosts(currentPage.value + 1, true);
 	}
 
@@ -153,47 +166,21 @@ export const usePostsStore = defineStore("posts", () => {
 	 * @returns 回滚函数（如果需要撤销）
 	 */
 	function optimisticToggleLike(postId: string, userId: string): () => void {
-		// 查找帖子
-		const postIndex = posts.value.findIndex((p) => p.id === postId);
-		const post = posts.value[postIndex];
-
-		// 保存原始状态用于回滚
-		let originalLikes: string[] | null = null;
-		let cachedOriginalLikes: string[] | null = null;
-
-		// 更新列表中的帖子
-		if (post) {
-			originalLikes = [...post.likes];
-			const isLiked = post.likes.includes(userId);
-			if (isLiked) {
-				post.likes = post.likes.filter((id) => id !== userId);
-			} else {
-				post.likes = [...post.likes, userId];
-			}
+		// The feed and detail caches often point at the same reactive post.
+		const targets = new Set([
+			posts.value.find((p) => p.id === postId),
+			postCache.value.get(postId)?.post,
+		]);
+		const previous = new Map<Post, string[]>();
+		for (const post of targets) {
+			if (!post) continue;
+			previous.set(post, post.likes);
+			post.likes = post.likes.includes(userId)
+				? post.likes.filter((id) => id !== userId)
+				: [...post.likes, userId];
 		}
-
-		// 更新缓存中的帖子
-		const cachedPost = postCache.value.get(postId);
-		if (cachedPost) {
-			cachedOriginalLikes = [...cachedPost.post.likes];
-			const isLiked = cachedPost.post.likes.includes(userId);
-			if (isLiked) {
-				cachedPost.post.likes = cachedPost.post.likes.filter(
-					(id) => id !== userId,
-				);
-			} else {
-				cachedPost.post.likes = [...cachedPost.post.likes, userId];
-			}
-		}
-
-		// 返回回滚函数
 		return () => {
-			if (post && originalLikes) {
-				post.likes = originalLikes;
-			}
-			if (cachedPost && cachedOriginalLikes) {
-				cachedPost.post.likes = cachedOriginalLikes;
-			}
+			for (const [post, likes] of previous) post.likes = likes;
 		};
 	}
 
@@ -201,28 +188,23 @@ export const usePostsStore = defineStore("posts", () => {
 	 * 切换点赞（带乐观更新）
 	 */
 	async function toggleLike(postId: string, userId: string): Promise<void> {
-		// 乐观更新
+		if (pendingLikes.has(postId)) return;
+		pendingLikes.add(postId);
+		activeRead?.add(postId);
 		const rollback = optimisticToggleLike(postId, userId);
 
 		try {
 			// 发送请求
 			const result = await postsApi.toggleLike(postId);
 
-			// 用服务器返回的实际数据更新
-			const postIndex = posts.value.findIndex((p) => p.id === postId);
-			if (postIndex !== -1 && posts.value[postIndex]) {
-				posts.value[postIndex].likes = result.likes;
-			}
-
-			const cachedPost = postCache.value.get(postId);
-			if (cachedPost) {
-				cachedPost.post.likes = result.likes;
-			}
+			updatePostLikes(postId, result.likes);
 		} catch (e) {
 			// 发生错误，回滚
 			console.error("点赞切换失败:", e);
 			rollback();
 			throw e;
+		} finally {
+			pendingLikes.delete(postId);
 		}
 	}
 
@@ -230,6 +212,7 @@ export const usePostsStore = defineStore("posts", () => {
 	 * 更新帖子的点赞状态（从服务器同步）
 	 */
 	function updatePostLikes(postId: string, likes: string[]): void {
+		activeRead?.add(postId);
 		// 更新列表
 		const postIndex = posts.value.findIndex((p) => p.id === postId);
 		if (postIndex !== -1 && posts.value[postIndex]) {
@@ -248,19 +231,24 @@ export const usePostsStore = defineStore("posts", () => {
 	 */
 	async function deletePost(postId: string): Promise<void> {
 		await postsApi.delete(postId);
+		activeRead?.add(postId);
 
 		// 从列表中移除
 		posts.value = posts.value.filter((p) => p.id !== postId);
 
 		// 从缓存中移除
 		postCache.value.delete(postId);
+		// Offset pagination shifts after a deletion. Re-read the affected page
+		// on the next request and de-duplicate to avoid skipping an entry.
+		if (hasMore.value) currentPage.value = Math.min(currentPage.value, Math.floor(posts.value.length / 20));
 	}
 
 	/**
 	 * 添加新帖子到列表顶部
 	 */
 	function addPost(post: Post): void {
-		posts.value.unshift(post);
+		activeRead?.add(post.id);
+		posts.value = [post, ...posts.value.filter((row) => row.id !== post.id)];
 		setCachedPost(post);
 	}
 
@@ -268,6 +256,7 @@ export const usePostsStore = defineStore("posts", () => {
 	 * 更新帖子
 	 */
 	function updatePost(updatedPost: Post): void {
+		activeRead?.add(updatedPost.id);
 		const index = posts.value.findIndex((p) => p.id === updatedPost.id);
 		if (index !== -1) {
 			posts.value[index] = updatedPost;
@@ -279,6 +268,7 @@ export const usePostsStore = defineStore("posts", () => {
 	 * 更新帖子评论数
 	 */
 	function updateCommentsCount(postId: string, count: number): void {
+		activeRead?.add(postId);
 		const postIndex = posts.value.findIndex((p) => p.id === postId);
 		if (postIndex !== -1 && posts.value[postIndex]) {
 			posts.value[postIndex].comments_count = count;
@@ -294,6 +284,8 @@ export const usePostsStore = defineStore("posts", () => {
 	 * 清除所有缓存
 	 */
 	function clearCache(): void {
+		activeRead = undefined;
+		isLoading.value = isLoadingMore.value = false;
 		postCache.value.clear();
 		posts.value = [];
 		currentPage.value = 1;
@@ -305,7 +297,6 @@ export const usePostsStore = defineStore("posts", () => {
 	 * 刷新帖子列表
 	 */
 	async function refresh(): Promise<void> {
-		currentPage.value = 1;
 		await fetchPosts(1, false);
 	}
 
@@ -318,6 +309,7 @@ export const usePostsStore = defineStore("posts", () => {
 		isLoadingMore,
 		error,
 		lastUpdated,
+		failedAppend,
 
 		// Getters
 		getCachedPost,

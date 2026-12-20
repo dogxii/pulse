@@ -99,7 +99,7 @@ const isAuthor = computed(() => {
 })
 
 /**
- * 当前用户是否可以编辑/删除帖子（作者或管理员）
+ * 仅作者可编辑。作者和管理员均可删除。
  */
 const canModifyPost = computed(() => {
   if (!authStore.userId || !post.value) return false
@@ -332,9 +332,7 @@ async function handleDelete() {
   isDeleting.value = true
 
   try {
-    await postsApi.delete(post.value.id)
-    // 从 store 中移除（使用 deletePost 会再次调用 API，所以这里手动移除）
-    postsStore.posts = postsStore.posts.filter(p => p.id !== post.value!.id)
+    await postsStore.deletePost(post.value.id)
     // 返回首页
     router.push('/')
   } catch (e) {
@@ -461,6 +459,7 @@ watch(
                 class="absolute right-0 mt-2 w-36 bg-white dark:bg-gray-800 rounded-xl shadow-lg dark:shadow-gray-950/50 border border-gray-100 dark:border-gray-700 overflow-hidden"
               >
                 <button
+                  v-if="isAuthor"
                   class="w-full flex items-center gap-3 px-4 py-3 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors cursor-pointer text-sm"
                   @click="handleEdit"
                 >
